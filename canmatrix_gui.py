@@ -79,13 +79,49 @@ def build_export_command(python_executable: str, input_path: str, output_path: s
     """Build the CLI command used for export."""
     if not python_executable or not input_path or not output_path:
         raise ValueError("Executable, input path, and output path are required")
-    return [
-        python_executable,
-        '-m',
-        'canmatrix.cli.convert',
-        input_path,
-        output_path
-    ]
+    
+    # Check if running from PyInstaller bundle
+    if getattr(sys, 'frozen', False):
+        # When frozen, try to find system python to avoid recursive calls
+        import subprocess
+        python_candidates = ['python', 'python3', 'py']
+        
+        for python_cmd in python_candidates:
+            try:
+                result = subprocess.run([python_cmd, '--version'], capture_output=True, text=True, timeout=5)
+                if result.returncode == 0 and 'Python' in result.stdout:
+                    return [python_cmd, '-m', 'canmatrix.cli.convert', input_path, output_path]
+            except:
+                continue
+        
+        # If no system python found, we'll need to do conversion in-process
+        # This is handled in the calling code by catching the exception
+        raise RuntimeError("No system Python found for conversion")
+    else:
+        # Normal Python execution
+        return [
+            python_executable,
+            '-m',
+            'canmatrix.cli.convert',
+            input_path,
+            output_path
+        ]
+
+
+def convert_dbc_direct(input_path: str, output_path: str) -> bool:
+    """Direct conversion using canmatrix library without subprocess."""
+    try:
+        import canmatrix
+        import canmatrix.formats
+        
+        # Load the DBC database
+        db = canmatrix.formats.loadp(input_path)
+        
+        # Save in the target format
+        canmatrix.formats.dumpp(db, output_path)
+        return True
+    except Exception:
+        return False
 
 
 class CanmatrixGUI:
@@ -526,16 +562,24 @@ class CanmatrixGUI:
                 self.log_message(f"Exporting to {format_name} format...")
                 self.log_message(f"Output file: {output_file}")
                 
-                # Export using canconvert CLI without -f flag (let it detect from extension)
-                cmd = build_export_command(
-                    sys.executable,
-                    os.path.abspath(self.current_file_path or ""),
-                    output_file
-                )
-                
-                self.log_message(f"Running command: {' '.join(cmd)}")
-                
-                result = subprocess.run(cmd, capture_output=True, text=True)
+                # Try direct conversion first if running from compiled executable
+                if getattr(sys, 'frozen', False):
+                    self.log_message("Running direct conversion (compiled executable)")
+                    if convert_dbc_direct(os.path.abspath(self.current_file_path or ""), output_file):
+                        result = type('MockResult', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+                    else:
+                        result = type('MockResult', (), {'returncode': 1, 'stdout': '', 'stderr': 'Direct conversion failed'})()
+                else:
+                    # Export using canconvert CLI without -f flag (let it detect from extension)
+                    cmd = build_export_command(
+                        sys.executable,
+                        os.path.abspath(self.current_file_path or ""),
+                        output_file
+                    )
+                    
+                    self.log_message(f"Running command: {' '.join(cmd)}")
+                    
+                    result = subprocess.run(cmd, capture_output=True, text=True)
                 
                 # Log the output for debugging
                 if result.stdout:
@@ -686,8 +730,20 @@ class CanmatrixGUI:
                     merge_args.append(f"--merge={file_path}")
                     self.log_message(f"Adding to merge: {os.path.basename(file_path)}")
                 
-                # Build command
-                cmd = [sys.executable, '-m', 'canmatrix.cli.convert'] + merge_args + [base_file, self.merge_output_path.get()]
+                # Build command - but for merge, we need to use subprocess approach
+                # as direct merge is more complex to implement
+                if getattr(sys, 'frozen', False):
+                    try:
+                        cmd = build_export_command('python', base_file, self.merge_output_path.get())
+                        # For merge, we need to modify the command to include merge args
+                        cmd = cmd[:-2] + merge_args + cmd[-2:]
+                    except RuntimeError:
+                        self.log_message("No system Python found, merge not supported in compiled version", "ERROR")
+                        messagebox.showerror("Error", "Merge functionality requires Python to be installed on the system when using the compiled version.")
+                        return
+                else:
+                    cmd = [sys.executable, '-m', 'canmatrix.cli.convert'] + merge_args + [base_file, self.merge_output_path.get()]
+                
                 self.log_message(f"Running command: {' '.join(cmd)}")
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 
@@ -743,12 +799,23 @@ class CanmatrixGUI:
                 
                 # Build command with --frames option
                 frames_arg = ','.join(selected_frames)
-                cmd = [
-                    sys.executable, '-m', 'canmatrix.cli.convert',
-                    f'--frames={frames_arg}',
-                    self.current_file_path,
-                    output_file
-                ]
+                
+                if getattr(sys, 'frozen', False):
+                    try:
+                        cmd = build_export_command('python', self.current_file_path, output_file)
+                        # Insert the frames argument
+                        cmd.insert(-2, f'--frames={frames_arg}')
+                    except RuntimeError:
+                        self.log_message("No system Python found, cherry picking not supported in compiled version", "ERROR")
+                        messagebox.showerror("Error", "Cherry picking functionality requires Python to be installed on the system when using the compiled version.")
+                        return
+                else:
+                    cmd = [
+                        sys.executable, '-m', 'canmatrix.cli.convert',
+                        f'--frames={frames_arg}',
+                        self.current_file_path,
+                        output_file
+                    ]
                 
                 result = subprocess.run(cmd, capture_output=True, text=True)
                 
