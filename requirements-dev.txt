@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest==9.0.1
+pre-commit==3.8.0
+detect-secrets==1.5.0
+pyinstaller==6.16.0
+build==1.2.2.post1
